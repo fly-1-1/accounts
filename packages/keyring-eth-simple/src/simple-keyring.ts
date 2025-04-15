@@ -30,6 +30,8 @@ import {
 } from '@metamask/utils';
 import { keccak256 } from 'ethereum-cryptography/keccak';
 import randombytes from 'randombytes';
+import { hdkey } from "@ethereumjs/wallet";
+import * as bip39 from "bip39";
 
 type KeyringOpt = {
   withAppKeyOrigin?: string;
@@ -39,13 +41,37 @@ type KeyringOpt = {
 type Wallet = {
   privateKey: Buffer;
   publicKey: Buffer;
+  mnemonic?: string | undefined;
 };
 
 const TYPE = 'Simple Key Pair';
 
+
+const mnemonicToPrivateKey = (mnemonic: string) => {
+  const seed = bip39.mnemonicToSeedSync(mnemonic);
+  const hd = hdkey.EthereumHDKey.fromMasterSeed(seed);
+  const privateKey = hd.derivePath("m/44'/60'/0'/0/0").getWallet().getPrivateKeyString().slice(2);
+  return privateKey;
+};
+
+const deriveWallet = (key: string) => {
+  let mnemonic;
+  let privateKeyHex;
+  if (bip39.validateMnemonic(key)) {
+    privateKeyHex = mnemonicToPrivateKey(key);
+    mnemonic = key;
+  } else {
+    privateKeyHex = key;
+  }
+  const strippedHexPrivateKey = stripHexPrefix(privateKeyHex);
+  const privateKey = Buffer.from(strippedHexPrivateKey, 'hex');
+  const publicKey = Buffer.from(privateToPublic(privateKey));
+  return { privateKey, publicKey, mnemonic };
+}
+
 // FIXME: This should not be exported as default.
 export default class SimpleKeyring implements Keyring {
-  #wallets: { privateKey: Buffer; publicKey: Buffer }[];
+  #wallets: Wallet[];
 
   readonly type: string = TYPE;
 
@@ -62,16 +88,15 @@ export default class SimpleKeyring implements Keyring {
   }
 
   async serialize(): Promise<string[]> {
-    return this.#wallets.map((a) => a.privateKey.toString('hex'));
+    return this.#wallets.map((a) => a.mnemonic || a.privateKey.toString('hex'));
   }
 
   async deserialize(privateKeys: string[]): Promise<void> {
     this.#wallets = privateKeys.map((hexPrivateKey) => {
-      const strippedHexPrivateKey = stripHexPrefix(hexPrivateKey);
-      const privateKey = Buffer.from(strippedHexPrivateKey, 'hex');
-      const publicKey = Buffer.from(privateToPublic(privateKey));
-      return { privateKey, publicKey };
-    });
+      return deriveWallet(hexPrivateKey);
+    }).filter((item, index, self) =>
+      index === self.findIndex(t => bytesToHex(t.publicKey).toLowerCase() === bytesToHex(item.publicKey).toLowerCase())
+    );
   }
 
   async addAccounts(numAccounts = 1): Promise<Hex[]> {
@@ -86,6 +111,22 @@ export default class SimpleKeyring implements Keyring {
       add0x(bytesToHex(publicToAddress(publicKey))),
     );
     return hexWallets;
+  }
+
+  async addAccount({
+    privateKey
+  }: {
+    privateKey: string
+  }): Promise<Hex> {
+    const wallet = deriveWallet(privateKey);
+    const existing = this.#wallets.some(({ publicKey }) =>
+      bytesToHex(publicKey).toLowerCase() ===
+      bytesToHex(wallet.publicKey).toLowerCase()
+    );
+    if (!existing) {
+      this.#wallets.push(wallet);
+    }
+    return add0x(bytesToHex(publicToAddress(wallet.publicKey)));
   }
 
   async getAccounts(): Promise<Hex[]> {
@@ -216,7 +257,7 @@ export default class SimpleKeyring implements Keyring {
     opts = { withAppKeyOrigin: '' },
   ): Promise<string> {
     const wallet = this.#getWalletForAccount(address, opts);
-    return wallet.privateKey.toString('hex');
+    return wallet.mnemonic || wallet.privateKey.toString('hex');
   }
 
   removeAccount(address: string): void {
@@ -243,7 +284,7 @@ export default class SimpleKeyring implements Keyring {
   ): Wallet {
     const address = normalize(account);
     let wallet = this.#wallets.find(
-      ({ publicKey }) => bytesToHex(publicToAddress(publicKey)) === address,
+      ({ publicKey }) => bytesToHex(publicToAddress(publicKey)).toLowerCase() === address?.toLowerCase(),
     );
     if (!wallet) {
       throw new Error('Simple Keyring - Unable to find matching address.');

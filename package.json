@@ -83,5 +83,9 @@
     "allowScripts": {
       "@lavamoat/preinstall-always-fail": false
     }
+  },
+  "dependencies": {
+    "@ethereumjs/wallet": "^2.0.4",
+    "bip39": "^3.1.0"
   }
 }
