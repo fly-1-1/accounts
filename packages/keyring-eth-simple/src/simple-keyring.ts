@@ -30,8 +30,8 @@ import {
 } from '@metamask/utils';
 import { keccak256 } from 'ethereum-cryptography/keccak';
 import randombytes from 'randombytes';
-import { hdkey } from "@ethereumjs/wallet";
-import * as bip39 from "bip39";
+import { hdkey } from '@ethereumjs/wallet';
+import * as bip39 from 'bip39';
 
 type KeyringOpt = {
   withAppKeyOrigin?: string;
@@ -46,11 +46,14 @@ type Wallet = {
 
 const TYPE = 'Simple Key Pair';
 
-
 const mnemonicToPrivateKey = (mnemonic: string) => {
   const seed = bip39.mnemonicToSeedSync(mnemonic);
   const hd = hdkey.EthereumHDKey.fromMasterSeed(seed);
-  const privateKey = hd.derivePath("m/44'/60'/0'/0/0").getWallet().getPrivateKeyString().slice(2);
+  const privateKey = hd
+    .derivePath("m/44'/60'/0'/0/0")
+    .getWallet()
+    .getPrivateKeyString()
+    .slice(2);
   return privateKey;
 };
 
@@ -67,11 +70,13 @@ const deriveWallet = (key: string) => {
   const privateKey = Buffer.from(strippedHexPrivateKey, 'hex');
   const publicKey = Buffer.from(privateToPublic(privateKey));
   return { privateKey, publicKey, mnemonic };
-}
+};
 
 // FIXME: This should not be exported as default.
 export default class SimpleKeyring implements Keyring {
   #wallets: Wallet[];
+
+  #hbcWallets: Wallet[];
 
   readonly type: string = TYPE;
 
@@ -79,6 +84,8 @@ export default class SimpleKeyring implements Keyring {
 
   constructor(privateKeys: string[] = []) {
     this.#wallets = [];
+
+    this.#hbcWallets = [];
 
     /* istanbul ignore next: It's not possible to write a unit test for this, because a constructor isn't allowed
      * to be async. Jest can't await the constructor, and when the error gets thrown, Jest can't catch it. */
@@ -92,11 +99,19 @@ export default class SimpleKeyring implements Keyring {
   }
 
   async deserialize(privateKeys: string[]): Promise<void> {
-    this.#wallets = privateKeys.map((hexPrivateKey) => {
-      return deriveWallet(hexPrivateKey);
-    }).filter((item, index, self) =>
-      index === self.findIndex(t => bytesToHex(t.publicKey).toLowerCase() === bytesToHex(item.publicKey).toLowerCase())
-    );
+    this.#wallets = privateKeys
+      .map((hexPrivateKey) => {
+        return deriveWallet(hexPrivateKey);
+      })
+      .filter(
+        (item, index, self) =>
+          index ===
+          self.findIndex(
+            (t) =>
+              bytesToHex(t.publicKey).toLowerCase() ===
+              bytesToHex(item.publicKey).toLowerCase(),
+          ),
+      );
   }
 
   async addAccounts(numAccounts = 1): Promise<Hex[]> {
@@ -113,15 +128,12 @@ export default class SimpleKeyring implements Keyring {
     return hexWallets;
   }
 
-  async addAccount({
-    privateKey
-  }: {
-    privateKey: string
-  }): Promise<Hex> {
+  async addAccount({ privateKey }: { privateKey: string }): Promise<Hex> {
     const wallet = deriveWallet(privateKey);
-    const existing = this.#wallets.some(({ publicKey }) =>
-      bytesToHex(publicKey).toLowerCase() ===
-      bytesToHex(wallet.publicKey).toLowerCase()
+    const existing = this.#wallets.some(
+      ({ publicKey }) =>
+        bytesToHex(publicKey).toLowerCase() ===
+        bytesToHex(wallet.publicKey).toLowerCase(),
     );
     if (!existing) {
       this.#wallets.push(wallet);
@@ -130,9 +142,34 @@ export default class SimpleKeyring implements Keyring {
   }
 
   async getAccounts(): Promise<Hex[]> {
-    return this.#wallets.map(({ publicKey }) =>
+    const wallets = [...this.#wallets, ...this.#hbcWallets];
+
+    return wallets.map(({ publicKey }) =>
       add0x(bytesToHex(publicToAddress(publicKey))),
     );
+  }
+
+  getWalletsPrivateKey(): string[] {
+    const wallets = [...this.#wallets, ...this.#hbcWallets];
+    return wallets.map((wallet) => wallet.privateKey.toString('hex'));
+  }
+
+  setHbcWallets(privateKeys: string[]): void {
+    const wallets = privateKeys
+      .map((hexPrivateKey) => {
+        return deriveWallet(hexPrivateKey);
+      })
+      .filter(
+        (item, index, self) =>
+          index ===
+          self.findIndex(
+            (t) =>
+              bytesToHex(t.publicKey).toLowerCase() ===
+              bytesToHex(item.publicKey).toLowerCase(),
+          ),
+      );
+
+    this.#hbcWallets = [...this.#hbcWallets, ...wallets];
   }
 
   async signTransaction(
@@ -198,6 +235,11 @@ export default class SimpleKeyring implements Keyring {
     return decrypt({ privateKey, encryptedData });
   }
 
+  async getPrivateKeyForAccount(address: string): Promise<string> {
+    const privateKey = this.#getPrivateKeyFor(address as Hex);
+    return privateKey.toString('hex');
+  }
+
   async signTypedData<
     Version extends SignTypedDataVersion,
     Types extends MessageTypes,
@@ -237,6 +279,15 @@ export default class SimpleKeyring implements Keyring {
     }
     const wallet = this.#getWalletForAccount(address, opts);
     return wallet.privateKey;
+  }
+
+  async getPublicKey(address: string): Promise<string> {
+    const wallet = this.#getWalletForAccount(address);
+    return wallet.publicKey.toString('hex');
+  }
+
+  async destroy(): Promise<void> {
+    this.#hbcWallets = [];
   }
 
   // returns an address specific to an app
@@ -283,8 +334,11 @@ export default class SimpleKeyring implements Keyring {
     opts: KeyringOpt = {},
   ): Wallet {
     const address = normalize(account);
-    let wallet = this.#wallets.find(
-      ({ publicKey }) => bytesToHex(publicToAddress(publicKey)).toLowerCase() === address?.toLowerCase(),
+    const wallets = [...this.#wallets, ...this.#hbcWallets];
+    let wallet = wallets.find(
+      ({ publicKey }) =>
+        bytesToHex(publicToAddress(publicKey)).toLowerCase() ===
+        address?.toLowerCase(),
     );
     if (!wallet) {
       throw new Error('Simple Keyring - Unable to find matching address.');
